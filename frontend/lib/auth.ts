@@ -11,30 +11,51 @@ if (process.env.NODE_ENV === 'production' && process.env.REQUIRE_REMOTE_DB === '
   }
 }
 
-// Path to persistent auth store on disk
-const storeDir = path.resolve(process.cwd(), '..', 'data')
-const storeFile = path.join(storeDir, 'auth_store.json')
+// Determine multi-environment store paths (Local, Vercel Serverless, and /tmp)
+function getStorePaths() {
+  const localDir = path.join(process.cwd(), 'data')
+  const localFile = path.join(localDir, 'auth_store.json')
+  const parentDir = path.resolve(process.cwd(), '..', 'data')
+  const parentFile = path.join(parentDir, 'auth_store.json')
+  const tmpFile = path.join('/tmp', 'studysync_auth_store.json')
+
+  let readPath = localFile
+  if (fs.existsSync(localFile)) {
+    readPath = localFile
+  } else if (fs.existsSync(parentFile)) {
+    readPath = parentFile
+  } else if (fs.existsSync(tmpFile)) {
+    readPath = tmpFile
+  }
+
+  // On Vercel / serverless runtime, filesystem is read-only except /tmp
+  const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME)
+  const writePath = isServerless ? tmpFile : (fs.existsSync(localDir) ? localFile : parentFile)
+
+  return { readPath, writePath }
+}
 
 function getPersistentStore() {
-  if (!fs.existsSync(storeDir)) {
-    try {
-      fs.mkdirSync(storeDir, { recursive: true })
-    } catch {}
+  const { readPath, writePath } = getStorePaths()
+  const candidateFiles = [readPath, path.join(process.cwd(), 'data', 'auth_store.json'), path.resolve(process.cwd(), '..', 'data', 'auth_store.json'), path.join('/tmp', 'studysync_auth_store.json')]
+
+  for (const file of candidateFiles) {
+    if (fs.existsSync(file)) {
+      try {
+        const content = fs.readFileSync(file, 'utf-8')
+        const parsed = JSON.parse(content)
+        if (
+          Array.isArray(parsed.user) &&
+          Array.isArray(parsed.session) &&
+          Array.isArray(parsed.account) &&
+          Array.isArray(parsed.verification)
+        ) {
+          return parsed
+        }
+      } catch {}
+    }
   }
-  if (fs.existsSync(storeFile)) {
-    try {
-      const content = fs.readFileSync(storeFile, 'utf-8')
-      const parsed = JSON.parse(content)
-      if (
-        Array.isArray(parsed.user) &&
-        Array.isArray(parsed.session) &&
-        Array.isArray(parsed.account) &&
-        Array.isArray(parsed.verification)
-      ) {
-        return parsed
-      }
-    } catch {}
-  }
+
   const fresh = {
     user: [],
     session: [],
@@ -42,17 +63,15 @@ function getPersistentStore() {
     verification: [],
   }
   try {
-    fs.writeFileSync(storeFile, JSON.stringify(fresh, null, 2), 'utf-8')
+    fs.writeFileSync(writePath, JSON.stringify(fresh, null, 2), 'utf-8')
   } catch {}
   return fresh
 }
 
 function persistStore(store: any) {
   try {
-    if (!fs.existsSync(storeDir)) {
-      fs.mkdirSync(storeDir, { recursive: true })
-    }
-    fs.writeFileSync(storeFile, JSON.stringify(store, null, 2), 'utf-8')
+    const { writePath } = getStorePaths()
+    fs.writeFileSync(writePath, JSON.stringify(store, null, 2), 'utf-8')
   } catch {}
 }
 
@@ -112,5 +131,9 @@ export const auth = betterAuth({
   session: {
     expiresIn: 60 * 60 * 24 * 7,
     updateAge: 60 * 60 * 24,
+    cookieCache: {
+      enabled: true,
+      maxAge: 60 * 60 * 24 * 7,
+    },
   },
 })
